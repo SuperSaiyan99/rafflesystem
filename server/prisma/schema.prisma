@@ -1,0 +1,30 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Participant {
+  id      String  @id
+  name    String
+  batch   String
+  hasWon  Boolean @default(false)
+}
+
+model Prize {
+  id          String  @id
+  name        String
+  category    String  @default("NORMAL") // "NORMAL" or "SPECIAL"
+  image       String? // Large string for base64 or path
+  isAwarded   Boolean @default(false)
+  winnerName  String?
+  winnerBatch String?
+}
+
+model Setting {
+  key   String @id
+  value String
+}
