@@ -1,15 +1,18 @@
 import React, { createContext, useContext, useReducer, useEffect } from 'react';
-import { GlobalState, Action, AppStage, Participant, Prize } from '../types';
+import { GlobalState, Action, AppStage } from '../types';
 import { api } from '../utils/api';
 
 const initialState: GlobalState = {
   participants: [],
   prizes: [],
+  categories: [],
   currentPrizeId: null,
   selectedBatch: null,
   selectedWinnerId: null,
   stage: AppStage.ADMIN,
   eventLogo: undefined,
+  repeatMode: 'STRICT_ONE_WIN_TOTAL',
+  currentCycle: 1,
 };
 
 const reducer = (state: GlobalState, action: Action): GlobalState => {
@@ -33,6 +36,17 @@ const reducer = (state: GlobalState, action: Action): GlobalState => {
       return { ...state, prizes: state.prizes.filter(p => p.id !== action.payload) };
     case 'BULK_ADD_PRIZES':
       return { ...state, prizes: [...state.prizes, ...action.payload] };
+    case 'ADD_CATEGORY':
+      return { ...state, categories: [...state.categories, action.payload] };
+    case 'UPDATE_CATEGORY':
+      return {
+        ...state,
+        categories: state.categories.map(c => (c.id === action.payload.id ? action.payload : c)),
+      };
+    case 'DELETE_CATEGORY':
+      return { ...state, categories: state.categories.filter(c => c.id !== action.payload) };
+    case 'SET_CATEGORIES':
+      return { ...state, categories: action.payload };
     case 'SET_STAGE':
       return { ...state, stage: action.payload };
     case 'SET_CURRENT_PRIZE':
@@ -41,32 +55,41 @@ const reducer = (state: GlobalState, action: Action): GlobalState => {
       return { ...state, selectedBatch: action.payload };
     case 'SET_EVENT_LOGO':
       return { ...state, eventLogo: action.payload };
-    case 'SET_WINNER':
-      const winnerParticipant = state.participants.find(p => p.id === action.payload);
-      const currentPrize = state.prizes.find(p => p.id === state.currentPrizeId);
+    case 'SET_REPEAT_MODE':
+      return { ...state, repeatMode: action.payload };
+    case 'SET_CURRENT_CYCLE':
+      return { ...state, currentCycle: action.payload };
+    case 'START_NEXT_CYCLE':
+      return { ...state, currentCycle: state.currentCycle + 1 };
+    case 'SET_WINNER': {
+      const winnerId = typeof action.payload === 'string' ? action.payload : action.payload.winnerId;
+      const cycle = typeof action.payload === 'string' ? state.currentCycle : (action.payload.cycle || state.currentCycle);
+
+      const winnerParticipant = state.participants.find(p => p.id === winnerId);
 
       const updatedPrizes = state.prizes.map(p =>
         p.id === state.currentPrizeId ? {
           ...p,
           isAwarded: true,
+          winnerId: winnerId,
           winnerName: winnerParticipant?.name,
-          winnerBatch: winnerParticipant?.batch
+          winnerBatch: winnerParticipant?.batch,
+          cycle: cycle
         } : p
       );
 
       const updatedParticipants = state.participants.map(p =>
-        p.id === action.payload && currentPrize?.category === 'NORMAL'
-          ? { ...p, hasWon: true }
-          : p
+        p.id === winnerId ? { ...p, hasWon: true } : p
       );
 
       return {
         ...state,
-        selectedWinnerId: action.payload,
+        selectedWinnerId: winnerId,
         stage: AppStage.WINNER,
         prizes: updatedPrizes,
         participants: updatedParticipants
       };
+    }
     case 'RESET_ROUND':
       return {
         ...state,
@@ -79,11 +102,14 @@ const reducer = (state: GlobalState, action: Action): GlobalState => {
       return {
         participants: [],
         prizes: [],
+        categories: [],
         currentPrizeId: null,
         selectedBatch: null,
         selectedWinnerId: null,
         stage: AppStage.ADMIN,
-        eventLogo: undefined
+        eventLogo: undefined,
+        repeatMode: 'STRICT_ONE_WIN_TOTAL',
+        currentCycle: 1
       };
     default:
       return state;
@@ -100,21 +126,40 @@ const AppContext = createContext<AppContextType | undefined>(undefined);
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [state, rawDispatch] = useReducer(reducer, initialState);
 
-  // Load initial state from API
+  // Load initial state from API on mount
   useEffect(() => {
     api.getInitialState().then((data) => {
-      // Basic validation or just trusting the backend
-      if (data) {
-        rawDispatch({ type: 'LOAD_STATE', payload: data });
-      }
-    }).catch(err => console.error("Failed to load state", err));
+      if (data) rawDispatch({ type: 'LOAD_STATE', payload: data });
+    }).catch(err => console.error('Failed to load initial state', err));
   }, []);
 
-  const dispatch = async (action: Action) => {
-    // Optimistic Update
+  // Poll server every 5 seconds to keep all open tabs in sync.
+  useEffect(() => {
+    const syncFromServer = () => {
+      if (document.hidden) return;
+      api.getInitialState()
+        .then(data => {
+          if (data) rawDispatch({ type: 'LOAD_STATE', payload: data });
+        })
+        .catch(err => console.error('State polling failed:', err));
+    };
+
+    const interval = setInterval(syncFromServer, 5000);
+    return () => clearInterval(interval);
+  }, []);
+
+  const dispatch = async (action: Action): Promise<void> => {
+    // Guard SET_WINNER — abort if no prize is currently selected
+    if (action.type === 'SET_WINNER' && !state.currentPrizeId) {
+      const msg = 'Cannot confirm winner: no prize is currently selected.';
+      console.error(msg);
+      throw new Error(msg);
+    }
+
+    // Optimistic update
     rawDispatch(action);
 
-    // Sync with Backend
+    // Sync with backend
     try {
       switch (action.type) {
         case 'ADD_PARTICIPANT':
@@ -138,6 +183,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         case 'BULK_ADD_PRIZES':
           await api.bulkAddPrizes(action.payload);
           break;
+        case 'ADD_CATEGORY':
+          await api.addCategory(action.payload);
+          break;
+        case 'UPDATE_CATEGORY':
+          await api.updateCategory(action.payload);
+          break;
+        case 'DELETE_CATEGORY':
+          await api.deleteCategory(action.payload);
+          break;
+        case 'SET_CATEGORIES':
+          // Local update only
+          break;
         case 'SET_STAGE':
           await api.updateSetting('stage', action.payload);
           break;
@@ -147,10 +204,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         case 'SET_SELECTED_BATCH':
           await api.updateSetting('selectedBatch', action.payload);
           break;
-        case 'SET_WINNER':
-          // Logic implies current prize is the one being won
-          await api.setWinner(action.payload, state.currentPrizeId);
+        case 'SET_REPEAT_MODE':
+          await api.updateSetting('repeatMode', action.payload);
           break;
+        case 'SET_CURRENT_CYCLE':
+          await api.updateSetting('currentCycle', String(action.payload));
+          break;
+        case 'START_NEXT_CYCLE':
+          await api.updateSetting('currentCycle', String(state.currentCycle + 1));
+          break;
+        case 'SET_WINNER': {
+          const winnerId = typeof action.payload === 'string' ? action.payload : action.payload.winnerId;
+          const cycle = typeof action.payload === 'string' ? state.currentCycle : (action.payload.cycle || state.currentCycle);
+          await api.setWinner(winnerId, state.currentPrizeId, cycle);
+          break;
+        }
         case 'SET_EVENT_LOGO':
           await api.updateSetting('eventLogo', action.payload || null);
           break;
@@ -161,12 +229,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           await api.resetData();
           break;
         case 'LOAD_STATE':
-          // No-op for backend
           break;
       }
     } catch (error) {
-      console.error("Failed to sync action", action.type, error);
-      // In a production app, we might revert state here
+      console.error('Failed to sync action to server:', action.type, error);
+
+      // Rollback
+      try {
+        const freshState = await api.getInitialState();
+        if (freshState) rawDispatch({ type: 'LOAD_STATE', payload: freshState });
+      } catch (rollbackErr) {
+        console.error('State rollback failed:', rollbackErr);
+      }
+
+      throw error;
     }
   };
 

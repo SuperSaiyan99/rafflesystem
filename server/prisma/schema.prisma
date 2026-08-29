@@ -8,20 +8,40 @@ generator client {
 }
 
 model Participant {
-  id      String  @id
-  name    String
-  batch   String
-  hasWon  Boolean @default(false)
+  id           String   @id
+  name         String
+  batch        String
+  ticketNumber String?  // Optional raffle ticket number / stub code
+  department   String?  // Optional college/faculty/chapter
+  hasWon       Boolean  @default(false)
+}
+
+model Category {
+  id            String   @id @default(uuid())
+  name          String
+  description   String?
+  repeatType    String   @default("ONCE_PER_EVENT") // "ONCE_PER_EVENT" | "ONCE_PER_CYCLE" | "UNLIMITED"
+  skipBatchStep Boolean  @default(false)            // Skip batch draw and spin name directly
+  badgeColor    String   @default("#f59e0b")        // Hex badge accent color
+  icon          String   @default("Trophy")
+  displayOrder  Int      @default(0)
+  createdAt     DateTime @default(now())
+
+  prizes        Prize[]
 }
 
 model Prize {
-  id          String  @id
-  name        String
-  category    String  @default("NORMAL") // "NORMAL" or "SPECIAL"
-  image       String? // Large string for base64 or path
-  isAwarded   Boolean @default(false)
-  winnerName  String?
-  winnerBatch String?
+  id           String    @id
+  name         String
+  categoryId   String?
+  category     Category? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
+  categoryName String    @default("Major Prize") // Backward compatible display name
+  image        String?   // Large string for base64 or path
+  isAwarded    Boolean   @default(false)
+  winnerId     String?   // Linked participant ID for audit and repeat policy tracking
+  winnerName   String?
+  winnerBatch  String?
+  cycle        Int       @default(1) // Draw cycle (1, 2, 3...)
 }
 
 model Setting {

@@ -12,10 +12,19 @@ export const WinnerReveal: React.FC = () => {
   const winner = state.participants.find(p => p.id === state.selectedWinnerId);
   const prize = state.prizes.find(p => p.id === state.currentPrizeId);
 
+  // #26: If no winner is in state (e.g. user navigated here via browser back after
+  // a round reset), redirect to prizes instead of rendering blank.
   useEffect(() => {
-    // Intense Confetti
+    if (!winner) {
+      navigate('/prizes', { replace: true });
+    }
+  }, [winner, navigate]);
+
+  useEffect(() => {
+    // #19: Track RAF id so loop can be cancelled on unmount
     const duration = 5 * 1000;
     const end = Date.now() + duration;
+    let rafId: number;
 
     const frame = () => {
       confetti({
@@ -34,10 +43,12 @@ export const WinnerReveal: React.FC = () => {
       });
 
       if (Date.now() < end) {
-        requestAnimationFrame(frame);
+        rafId = requestAnimationFrame(frame);
       }
     };
-    frame();
+    rafId = requestAnimationFrame(frame);
+
+    return () => cancelAnimationFrame(rafId);
   }, []);
 
   const handleNextRound = () => {
@@ -45,6 +56,7 @@ export const WinnerReveal: React.FC = () => {
     navigate('/prizes');
   };
 
+  // Render nothing while the redirect effect fires
   if (!winner) return null;
 
   return (

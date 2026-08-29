@@ -10,6 +10,7 @@ interface SlotMachineProps {
   height?: string;
   fontSize?: string;
   label?: string;
+  isSkipped?: boolean;
 }
 
 export const SlotMachine: React.FC<SlotMachineProps> = ({
@@ -20,7 +21,8 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
   width = "w-64",
   height = "h-48",
   fontSize = "text-5xl",
-  label
+  label,
+  isSkipped = false
 }) => {
   const controls = useAnimation();
   const containerRef = useRef<HTMLDivElement>(null);
@@ -28,109 +30,111 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
   const [strip, setStrip] = useState<string[]>([]);
   const [landingIndex, setLandingIndex] = useState<number | null>(null);
 
+  // #25: Track previous items content to detect real changes vs reference churn.
+  const prevItemsKey = useRef<string>('');
+  // Track spin operation ID to cancel pending async animation steps on skip/cleanup
+  const spinIdRef = useRef<number>(0);
+
   const itemHeight = 120; // Fixed pixels for calculation
 
-  // On mount/update:
-  // - If not spinning and no target, loop fast through items (idle spin) to build suspense.
-  // - If spinning with a target, execute two-phase spin (fast 5s + land 5s).
+  const skipToTarget = () => {
+    spinIdRef.current++;
+    controls.stop();
+    const containerEl = containerRef.current;
+    const viewportHeight = containerEl?.clientHeight ?? itemHeight;
+    const centerTop = (viewportHeight - itemHeight) / 2;
+
+    if (!targetItem) return;
+
+    setStrip([targetItem]);
+    setLandingIndex(0);
+    setIsFinished(true);
+    controls.set({ y: centerTop });
+    onSpinEnd();
+  };
+
+  // Immediate skip trigger
   useEffect(() => {
-    const uniqueItems = Array.from(new Set(items));
+    if (isSkipped && isSpinning && targetItem) {
+      skipToTarget();
+    }
+  }, [isSkipped, isSpinning, targetItem]);
+
+  useEffect(() => {
+    const uniqueItems: string[] = Array.from(new Set(items));
+    const itemsKey = uniqueItems.join('|||');
 
     if (!isSpinning && !targetItem) {
       // Idle state
+      prevItemsKey.current = itemsKey;
+
       if (uniqueItems.length <= 1) {
-        // Show single item centered (or '?' if no items)
         const containerEl = containerRef.current;
-        const viewportHeight = containerEl?.clientHeight ?? itemHeight; // fallback
+        const viewportHeight = containerEl?.clientHeight ?? itemHeight;
         const centerTop = (viewportHeight - itemHeight) / 2;
 
         setStrip(uniqueItems.length === 1 ? [uniqueItems[0]] : ['?']);
         controls.set({ y: uniqueItems.length === 1 ? centerTop : 0 });
         setIsFinished(false);
         setLandingIndex(null);
-        return;
+        return () => { controls.stop(); };
       }
 
-      // Fast idle loop through items
       const idleStrip = [...uniqueItems, ...uniqueItems];
       setStrip(idleStrip);
       setIsFinished(false);
       setLandingIndex(null);
 
       const containerEl = containerRef.current;
-      const viewportHeight = containerEl?.clientHeight ?? itemHeight; // fallback
+      const viewportHeight = containerEl?.clientHeight ?? itemHeight;
       const centerTop = (viewportHeight - itemHeight) / 2;
 
-      const startY = centerTop - 0;
+      const startY = centerTop;
       const endY = centerTop - uniqueItems.length * itemHeight;
 
       controls.set({ y: startY });
       controls.start({
         y: [startY, endY],
         transition: {
-          duration: 1, // one full list per second (fast)
+          duration: 1,
           ease: 'linear',
           repeat: Infinity,
           repeatType: 'loop',
           repeatDelay: 0
         }
       });
-    } else if (isSpinning && targetItem) {
-      // If there's only one unique item, immediately select it without spinning
-      if (uniqueItems.length === 1) {
-        const containerEl = containerRef.current;
-        const viewportHeight = containerEl?.clientHeight ?? itemHeight; // fallback
-        const centerTop = (viewportHeight - itemHeight) / 2; // center position for a single item
 
-        setStrip([uniqueItems[0]]);
-        setLandingIndex(0);
-        setIsFinished(true);
-        controls.set({ y: centerTop }); // center the single item
-        onSpinEnd();
-        return;
+    } else if (isSpinning && targetItem) {
+      const itemsActuallyChanged = itemsKey !== prevItemsKey.current;
+      prevItemsKey.current = itemsKey;
+
+      if (uniqueItems.length === 1 || isSkipped) {
+        skipToTarget();
+        return () => { controls.stop(); };
       }
 
-      // Prepare and start two-phase spin (spin strip will be arranged inside startSpin)
-      setIsFinished(false);
-      setLandingIndex(null);
-      // Set a quick interim strip to avoid flicker while startSpin prepares the long strip
-      setStrip([...uniqueItems, ...uniqueItems]);
-      startSpin([...uniqueItems]);
+      if (itemsActuallyChanged || !isFinished) {
+        setIsFinished(false);
+        setLandingIndex(null);
+        setStrip([...uniqueItems, ...uniqueItems]);
+        startSpin([...uniqueItems]);
+      }
     }
+
+    return () => { controls.stop(); };
   }, [isSpinning, targetItem, items]);
 
-  const generateStrip = () => {
-    const uniqueItems = Array.from(new Set(items));
-    if (uniqueItems.length === 0) return ['?'];
-
-    // If we only have 1 unique item, just return target and a trailing '?' for consistent centering
-    if (uniqueItems.length === 1) return [targetItem || uniqueItems[0], '?'];
-
-    // Build a unique, non-repeating strip: target once, then shuffled others
-    const others = uniqueItems.filter(i => i !== targetItem);
-    // Fisher-Yates shuffle
-    for (let i = others.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [others[i], others[j]] = [others[j], others[i]];
-    }
-
-    // Final strip: target, then others, then a trailing '?'
-    return [targetItem, ...others, '?'];
-  };
-
   const startSpin = async (currentStrip: string[]) => {
+    const currentSpinId = ++spinIdRef.current;
     setIsFinished(false);
-    // Stop any idle loop
     controls.stop();
 
-    // Base items from the provided strip (ignore placeholders)
     const baseItems = Array.from(new Set(currentStrip.filter(i => i !== '?')));
 
     const containerEl = containerRef.current;
-    const viewportHeight = containerEl?.clientHeight ?? itemHeight; // fallback
-    const centerTop = (viewportHeight - itemHeight) / 2; // centered position for any item
+    const viewportHeight = containerEl?.clientHeight ?? itemHeight;
+    const centerTop = (viewportHeight - itemHeight) / 2;
 
-    // Safety: no items -> show '?'
     if (baseItems.length === 0) {
       setStrip(['?']);
       await controls.set({ y: 0 });
@@ -140,7 +144,6 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
       return;
     }
 
-    // Safety: only one item -> no spin, select immediately
     if (baseItems.length === 1) {
       setStrip([baseItems[0]]);
       await controls.set({ y: centerTop });
@@ -150,33 +153,27 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
       return;
     }
 
-    // Phase configurations
-    const idleCycleDuration = 1;    // seconds per full list traversal (matches idle speed)
-    const fastPhaseDuration = 5;    // fast spin time
-    const landingDuration = 5;      // decelerated landing time
+    const idleCycleDuration = 1;
+    const fastPhaseDuration = 5;
+    const landingDuration = 5;
 
-    // How many full list cycles to cover during the fast phase to match idle speed
     const cyclesBeforeLanding = Math.max(1, Math.round(fastPhaseDuration / idleCycleDuration));
 
-    // Build a repeated strip that can accommodate fast phase cycles plus landing
     const repeated: string[] = [];
     for (let c = 0; c < cyclesBeforeLanding + 1; c++) {
       repeated.push(...baseItems);
     }
 
-    // Target placement: choose the occurrence right after the fast phase
     const targetIndexInCycle = Math.max(0, baseItems.indexOf(targetItem));
     const targetIdx = baseItems.length * cyclesBeforeLanding + targetIndexInCycle;
 
-    // Ensure the repeated strip is long enough to include the target index
     while (repeated.length <= targetIdx) {
       repeated.push(...baseItems);
     }
 
-    // Set the actual strip used for the two-phase animation
+    if (spinIdRef.current !== currentSpinId) return;
     setStrip(repeated);
 
-    // Compute Y positions
     const startIndex = 0;
     const fastEndIndex = baseItems.length * cyclesBeforeLanding;
 
@@ -184,10 +181,10 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
     const fastEndY = centerTop - fastEndIndex * itemHeight;
     const finalEndY = centerTop - targetIdx * itemHeight;
 
-    // Start from the beginning
+    if (spinIdRef.current !== currentSpinId) return;
     await controls.set({ y: startY });
 
-    // Phase 1: fast linear spin for 5 seconds
+    if (spinIdRef.current !== currentSpinId) return;
     await controls.start({
       y: fastEndY,
       transition: {
@@ -196,15 +193,16 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
       }
     });
 
-    // Phase 2: decelerated landing to the target over 5 seconds
+    if (spinIdRef.current !== currentSpinId) return;
     await controls.start({
       y: finalEndY,
       transition: {
         duration: landingDuration,
-        ease: [0.1, 1, 0.2, 1] // decelerate
+        ease: [0.1, 1, 0.2, 1]
       }
     });
 
+    if (spinIdRef.current !== currentSpinId) return;
     setLandingIndex(targetIdx);
     setIsFinished(true);
     onSpinEnd();
@@ -222,7 +220,7 @@ export const SlotMachine: React.FC<SlotMachineProps> = ({
         {/* Selection Line */}
         <div className="absolute top-1/2 left-0 right-0 h-1 bg-amber-500/30 -translate-y-1/2 z-20 shadow-[0_0_15px_rgba(245,158,11,0.5)]"></div>
 
-        {/* Scrolling container (top-aligned) */}
+        {/* Scrolling container */}
         <div className="absolute inset-0" ref={containerRef}>
           <motion.div
             animate={controls}
